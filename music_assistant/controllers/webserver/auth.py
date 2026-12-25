@@ -1649,8 +1649,7 @@ class AuthenticationManager:
         # Validation
         await self.ensure_valid_username(username)
 
-        if not password or len(password) < 8:
-            raise InvalidDataError("Password must be at least 8 characters")
+        self._ensure_valid_password(password)
 
         self._ensure_role_exists(role)
         email = _normalize_email(email) if email else None
@@ -2031,22 +2030,26 @@ class AuthenticationManager:
             raise InsufficientPermissions(
                 "A guest account can not change its own username or password"
             )
-        if username is not None:
-            await self.ensure_valid_username(username, target_user.user_id)
+        # Refuse the update before any of it is saved, so a refused one changes nothing
         if email is not None and not may_manage_users:
             raise InsufficientPermissions(
                 "The users.manage scope is required to set an email address"
             )
+        if role and not may_manage_users:
+            raise InsufficientPermissions("The users.manage scope is required to update user roles")
+        if player_filter is not None and not may_manage_users:
+            raise InsufficientPermissions(
+                "The users.manage scope is required to update player filters"
+            )
+        if username is not None:
+            await self.ensure_valid_username(username, target_user.user_id)
         if email and (normalized_email := _normalize_email(email)):
             await self._ensure_valid_email(normalized_email, target_user.user_id)
+        if password:
+            self._ensure_valid_password(password)
 
-        # Update role (requires the users.manage scope)
+        # Update role, which can still be refused and so comes first
         if role:
-            if not may_manage_users:
-                raise InsufficientPermissions(
-                    "The users.manage scope is required to update user roles"
-                )
-
             success = await self.update_user_role(target_user.user_id, role, current_user_obj)
             if not success:
                 raise InvalidDataError("Failed to update role")
@@ -2079,12 +2082,8 @@ class AuthenticationManager:
         if preferences is not None:
             target_user = await self.update_user_preferences(target_user, preferences)
 
-        # Update player_filter (requires the users.manage scope)
+        # Update player_filter if provided
         if player_filter is not None:
-            if not may_manage_users:
-                raise InsufficientPermissions(
-                    "The users.manage scope is required to update player filters"
-                )
             target_user = await self.update_user_filters(target_user, player_filter)
 
         # Update password if provided
@@ -2910,6 +2909,11 @@ class AuthenticationManager:
             )
         return name
 
+    def _ensure_valid_password(self, password: str) -> None:
+        """Raise when the given password is too short."""
+        if len(password) < 8:
+            raise InvalidDataError("Password must be at least 8 characters")
+
     async def _ensure_valid_email(self, email: str, user_id: str | None = None) -> None:
         """
         Raise when a user can not get the given (normalized) email address.
@@ -3050,9 +3054,6 @@ class AuthenticationManager:
         current_user: User,
     ) -> None:
         """Update user password (helper method)."""
-        if len(password) < 8:
-            raise InvalidDataError("Password must be at least 8 characters")
-
         builtin_provider = self.login_providers.get("builtin")
         if not builtin_provider or not isinstance(builtin_provider, BuiltinLoginProvider):
             raise InvalidDataError("Built-in auth not available")

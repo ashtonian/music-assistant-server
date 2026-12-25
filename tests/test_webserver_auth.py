@@ -2728,6 +2728,48 @@ async def test_update_user_profile_refuses_taken_username(
     assert renamed.username == "renamer"
 
 
+async def test_update_user_profile_refuses_a_too_short_password(
+    auth_manager: AuthenticationManager,
+) -> None:
+    """Test that a too short password is refused without applying the rest of the update."""
+    admin = await auth_manager.create_user(username="passwordadmin", role=UserRole.ADMIN)
+    set_current_user(admin)
+    user = await auth_manager.create_user_with_api(username="person", password="password123")
+
+    with pytest.raises(InvalidDataError, match="Password must be at least 8 characters"):
+        await auth_manager.update_user_profile(
+            user_id=user.user_id,
+            username="renamed",
+            role=UserRole.ADMIN,
+            email="person@example.com",
+            preferences={"theme": "dark"},
+            password="short",
+        )
+
+    unchanged = await auth_manager.get_user(user.user_id)
+    assert unchanged is not None
+    assert unchanged.username == "person"
+    assert unchanged.role == UserRole.USER
+    assert unchanged.preferences == user.preferences
+    assert await auth_manager.get_user_by_email("person@example.com") is None
+
+
+async def test_update_user_profile_refuses_a_player_filter_of_a_member(
+    auth_manager: AuthenticationManager,
+) -> None:
+    """Test that a user who sends a player filter gets nothing else of the update applied."""
+    user = await auth_manager.create_user(username="person", display_name="Person")
+    set_current_user(user)
+
+    with pytest.raises(InsufficientPermissions):
+        await auth_manager.update_user_profile(display_name="Renamed", player_filter=["player"])
+
+    unchanged = await auth_manager.get_user(user.user_id)
+    assert unchanged is not None
+    assert unchanged.display_name == "Person"
+    assert unchanged.player_filter == []
+
+
 async def test_logout(auth_manager: AuthenticationManager) -> None:
     """
     Test logout functionality.
